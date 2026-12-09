@@ -115,11 +115,8 @@ class PortraitSegmenter(
             dilated = FloatArray(count)
             dilatedMask = dilated
         }
-        var outBytes = maskBytes
-        if (outBytes == null || outBytes.capacity() != count) {
-            outBytes = ByteBuffer.allocateDirect(count)
-            maskBytes = outBytes
-        }
+        val outBytes = maskBytes?.takeIf { it.capacity() == count }
+            ?: ByteBuffer.allocateDirect(count).also { maskBytes = it }
 
         rawBuffer.rewind()
         val alpha = 0.48f
