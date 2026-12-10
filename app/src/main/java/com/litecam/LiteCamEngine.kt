@@ -1,12 +1,21 @@
 package com.litecam
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.Surface
 import android.widget.Toast
+import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
 
 object LiteCamEngine {
     interface Listener {
@@ -16,6 +25,7 @@ object LiteCamEngine {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val photoExecutor = Executors.newSingleThreadExecutor()
     private var appContext: Context? = null
     private var listener: Listener? = null
 
@@ -53,6 +63,10 @@ object LiteCamEngine {
 
     @Volatile
     var cinematicEnabled = false
+        private set
+
+    @Volatile
+    var proMicEnabled = true
         private set
 
     @Volatile
@@ -151,7 +165,6 @@ object LiteCamEngine {
         }
         syncEffectsToGl()
 
-        // Keep encoder & muxer running if recording; only switch Camera2 onto same SurfaceTexture
         val maxW = effectiveMaxCameraWidth()
         cam.openCamera(isFrontCamera, maxW, surface, st)
         notifyStateChanged()
@@ -182,9 +195,7 @@ object LiteCamEngine {
         if (newState && selectedQuality == VideoQuality.UHD_4K) {
             selectedQuality = VideoQuality.FHD_1080P
             postToast("Portrait mode limited to 1080p: switched from 4K to 1080p")
-            if (!isRecording) {
-                reopenCameraForQuality()
-            }
+            if (!isRecording) reopenCameraForQuality()
         }
         syncEffectsToGl()
         notifyStateChanged()
@@ -200,6 +211,63 @@ object LiteCamEngine {
         cinematicEnabled = !cinematicEnabled
         syncEffectsToGl()
         notifyStateChanged()
+    }
+
+    fun toggleProMic() {
+        proMicEnabled = !proMicEnabled
+        videoRecorder?.proMicEnabled = proMicEnabled
+        notifyStateChanged()
+    }
+
+    fun takePhoto() {
+        val gl = glPipeline ?: return
+        val app = appContext ?: return
+        gl.requestPhotoCapture { rgba, w, h ->
+            photoExecutor.execute {
+                saveRgbaAsJpeg(app, rgba, w, h)
+            }
+        }
+    }
+
+    private fun saveRgbaAsJpeg(context: Context, rgba: ByteBuffer, w: Int, h: Int) {
+        try {
+            // Flip rows from bottom-up GL readPixels to top-down Bitmap
+            val rowBytes = w * 4
+            val flipped = ByteBuffer.allocateDirect(rowBytes * h)
+            val rowBuf = ByteArray(rowBytes)
+            for (y in (h - 1) downTo 0) {
+                rgba.position(y * rowBytes)
+                rgba.get(rowBuf, 0, rowBytes)
+                flipped.put(rowBuf)
+            }
+            flipped.rewind()
+
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bmp.copyPixelsFromBuffer(flipped)
+
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "IMG_$stamp.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/LiteCam")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (uri != null) {
+                resolver.openOutputStream(uri)?.use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                }
+                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+                postToast("Photo saved to Pictures/LiteCam")
+            } else {
+                postToast("Failed to save photo")
+            }
+            bmp.recycle()
+        } catch (t: Throwable) {
+            postToast("Photo error: ${t.message}")
+        }
     }
 
     private fun effectiveMaxCameraWidth(): Int {
@@ -233,7 +301,7 @@ object LiteCamEngine {
         val recorder = VideoRecorder(app)
 
         try {
-            recorder.start(encW, encH, selectedFormat, baseTimeNs)
+            recorder.start(encW, encH, selectedFormat, baseTimeNs, proMicEnabled)
             val inputSurface = recorder.inputSurface
                 ?: throw IllegalStateException("Encoder input surface is null")
             gl.attachEncoderSurface(inputSurface, encW, encH, baseTimeNs)

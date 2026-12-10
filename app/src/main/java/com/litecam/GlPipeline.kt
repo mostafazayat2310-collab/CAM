@@ -17,6 +17,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 class GlPipeline(
     private val segmenter: PortraitSegmenter,
@@ -47,7 +48,6 @@ class GlPipeline(
 
     private val stMatrix = FloatArray(16)
 
-    // Camera / portrait state (updated via GL thread or volatile)
     @Volatile
     private var sensorOrientation = 90
     @Volatile
@@ -63,12 +63,10 @@ class GlPipeline(
     @Volatile
     private var cinematicEnabled = false
 
-    // Programs
     private var directProgram = 0
     private var blurProgram = 0
     private var compositeProgram = 0
 
-    // Quad buffers
     private val quadPosBuffer: FloatBuffer = createFloatBuffer(
         floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
     )
@@ -76,12 +74,12 @@ class GlPipeline(
         floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
     )
 
-    // FBOs for portrait mode
     private val camFbo = FboTarget()
     private val segFbo = FboTarget()
     private val blurDownFbo = FboTarget()
     private val blurTempFbo = FboTarget()
     private val blurOutFbo = FboTarget()
+    private val photoFbo = FboTarget()
 
     private var segReadBuffer: ByteBuffer? = null
     private val segWidth = 144
@@ -92,6 +90,9 @@ class GlPipeline(
     private var hasValidMask = false
 
     private var frameCounter = 0L
+
+    @Volatile
+    private var pendingPhotoCallback: ((ByteBuffer, Int, Int) -> Unit)? = null
 
     init {
         val latch = CountDownLatch(1)
@@ -110,9 +111,7 @@ class GlPipeline(
 
     private fun initEgl() {
         eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-        if (eglDisplay == EGL14.EGL_NO_DISPLAY) {
-            throw RuntimeException("eglGetDisplay failed")
-        }
+        if (eglDisplay == EGL14.EGL_NO_DISPLAY) throw RuntimeException("eglGetDisplay failed")
         val version = IntArray(2)
         if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
             throw RuntimeException("eglInitialize failed")
@@ -124,7 +123,7 @@ class GlPipeline(
             EGL14.EGL_BLUE_SIZE, 8,
             EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            0x3142, 1, // EGL_RECORDABLE_ANDROID
+            0x3142, 1,
             EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
             EGL14.EGL_NONE
         )
@@ -135,20 +134,11 @@ class GlPipeline(
         }
         eglConfig = configs[0]
 
-        val contextAttribs = intArrayOf(
-            EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
-            EGL14.EGL_NONE
-        )
+        val contextAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
         eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, contextAttribs, 0)
-        if (eglContext == EGL14.EGL_NO_CONTEXT) {
-            throw RuntimeException("eglCreateContext failed")
-        }
+        if (eglContext == EGL14.EGL_NO_CONTEXT) throw RuntimeException("eglCreateContext failed")
 
-        val pbufferAttribs = intArrayOf(
-            EGL14.EGL_WIDTH, 1,
-            EGL14.EGL_HEIGHT, 1,
-            EGL14.EGL_NONE
-        )
+        val pbufferAttribs = intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE)
         pbufferSurface = EGL14.eglCreatePbufferSurface(eglDisplay, eglConfig, pbufferAttribs, 0)
         if (!EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)) {
             throw RuntimeException("eglMakeCurrent(pbuffer) failed")
@@ -180,9 +170,7 @@ class GlPipeline(
             .order(ByteOrder.nativeOrder())
 
         val st = SurfaceTexture(oesTexId)
-        st.setOnFrameAvailableListener({
-            onFrameAvailable()
-        }, glHandler)
+        st.setOnFrameAvailableListener({ onFrameAvailable() }, glHandler)
         surfaceTexture = st
         cameraInputSurface = Surface(st)
     }
@@ -191,7 +179,6 @@ class GlPipeline(
         glHandler.post {
             sensorOrientation = orientation
             isFrontCamera = front
-            // Camera sensor is landscape; portrait frame swaps W & H for 90/270
             if (orientation == 90 || orientation == 270) {
                 portraitCamWidth = camHeight
                 portraitCamHeight = camWidth
@@ -210,12 +197,15 @@ class GlPipeline(
         cinematicEnabled = cinematic
     }
 
+    fun requestPhotoCapture(onRgbaCaptured: (ByteBuffer, Int, Int) -> Unit) {
+        pendingPhotoCallback = onRgbaCaptured
+    }
+
     fun attachPreviewSurface(surface: Surface, width: Int, height: Int) {
         glHandler.post {
             destroyPreviewSurfaceInternal()
             val cfg = eglConfig ?: return@post
-            val attribs = intArrayOf(EGL14.EGL_NONE)
-            val surf = EGL14.eglCreateWindowSurface(eglDisplay, cfg, surface, attribs, 0)
+            val surf = EGL14.eglCreateWindowSurface(eglDisplay, cfg, surface, intArrayOf(EGL14.EGL_NONE), 0)
             if (surf != EGL14.EGL_NO_SURFACE) {
                 previewEglSurface = surf
                 previewWidth = width
@@ -257,8 +247,7 @@ class GlPipeline(
             destroyEncoderSurfaceInternal()
             val cfg = eglConfig
             if (cfg != null) {
-                val attribs = intArrayOf(EGL14.EGL_NONE)
-                val surf = EGL14.eglCreateWindowSurface(eglDisplay, cfg, surface, attribs, 0)
+                val surf = EGL14.eglCreateWindowSurface(eglDisplay, cfg, surface, intArrayOf(EGL14.EGL_NONE), 0)
                 if (surf != EGL14.EGL_NO_SURFACE) {
                     encoderEglSurface = surf
                     encoderWidth = width
@@ -306,7 +295,14 @@ class GlPipeline(
             renderPortraitIntermediate()
         }
 
-        // 1) Draw to Preview Surface (mirrored if front camera, letterboxed)
+        // Handle pending photo capture (upright, un-mirrored, with active effects)
+        val photoCb = pendingPhotoCallback
+        if (photoCb != null) {
+            pendingPhotoCallback = null
+            capturePhotoToBuffer(usePortrait, timeSec, photoCb)
+        }
+
+        // Preview Surface
         if (previewEglSurface != EGL14.EGL_NO_SURFACE && previewWidth > 0 && previewHeight > 0) {
             if (EGL14.eglMakeCurrent(eglDisplay, previewEglSurface, previewEglSurface, eglContext)) {
                 GLES20.glViewport(0, 0, previewWidth, previewHeight)
@@ -323,7 +319,7 @@ class GlPipeline(
             }
         }
 
-        // 2) Draw to Encoder Surface (never mirrored)
+        // Encoder Surface
         if (encoderEglSurface != EGL14.EGL_NO_SURFACE && encoderWidth > 0 && encoderHeight > 0) {
             if (EGL14.eglMakeCurrent(eglDisplay, encoderEglSurface, encoderEglSurface, eglContext)) {
                 GLES20.glViewport(0, 0, encoderWidth, encoderHeight)
@@ -341,17 +337,37 @@ class GlPipeline(
         EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)
     }
 
+    private fun capturePhotoToBuffer(
+        usePortrait: Boolean,
+        timeSec: Float,
+        callback: (ByteBuffer, Int, Int) -> Unit
+    ) {
+        val pw = portraitCamWidth.coerceIn(360, 3840)
+        val ph = portraitCamHeight.coerceIn(640, 3840)
+        photoFbo.ensureSize(pw, ph)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, photoFbo.fboId)
+        GLES20.glViewport(0, 0, pw, ph)
+        if (usePortrait && hasValidMask) {
+            drawComposite(mirrorX = false, timeSec = timeSec)
+        } else {
+            drawDirectOes(mirrorX = false, flipY = false, applyCinematic = cinematicEnabled, timeSec = timeSec)
+        }
+        val rgba = ByteBuffer.allocateDirect(pw * ph * 4).order(ByteOrder.nativeOrder())
+        GLES20.glReadPixels(0, 0, pw, ph, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, rgba)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        rgba.rewind()
+        callback(rgba, pw, ph)
+    }
+
     private fun renderPortraitIntermediate() {
         val w = portraitCamWidth.coerceIn(360, 1080)
         val h = portraitCamHeight.coerceIn(640, 1920)
         camFbo.ensureSize(w, h)
 
-        // Render upright un-mirrored sharp camera frame to camFbo
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, camFbo.fboId)
         GLES20.glViewport(0, 0, w, h)
         drawDirectOes(mirrorX = false, flipY = false, applyCinematic = false, timeSec = 0f)
 
-        // Downscale & flipY into segFbo for ML Kit (top-down upright bitmap)
         if (segmenter.isReadyForFrame()) {
             segFbo.ensureSize(segWidth, segHeight)
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, segFbo.fboId)
@@ -365,7 +381,6 @@ class GlPipeline(
             }
         }
 
-        // Upload latest segmentation mask if updated
         uploadedMaskVersion = segmenter.readLatestMaskIfNewer(uploadedMaskVersion) { buf, mw, mh ->
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTexId)
             GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
@@ -390,19 +405,16 @@ class GlPipeline(
             blurTempFbo.ensureSize(bw, bh)
             blurOutFbo.ensureSize(bw, bh)
 
-            // Downsample camFbo -> blurDownFbo
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurDownFbo.fboId)
             GLES20.glViewport(0, 0, bw, bh)
             drawBlurPass(camFbo.texId, 0f, 0f)
 
-            // Horizontal Gaussian: blurDownFbo -> blurTempFbo
             val stepX = (1.5f * blurRadiusMultiplier) / bw.toFloat()
             val stepY = (1.5f * blurRadiusMultiplier) / bh.toFloat()
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurTempFbo.fboId)
             GLES20.glViewport(0, 0, bw, bh)
             drawBlurPass(blurDownFbo.texId, stepX, 0f)
 
-            // Vertical Gaussian: blurTempFbo -> blurOutFbo
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurOutFbo.fboId)
             GLES20.glViewport(0, 0, bw, bh)
             drawBlurPass(blurTempFbo.texId, 0f, stepY)
@@ -419,7 +431,7 @@ class GlPipeline(
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(directProgram, "uOesTex"), 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(directProgram, "uStMatrix"), 1, false, stMatrix, 0)
-        val stAlreadyRotated = kotlin.math.abs(stMatrix[0]) < 0.01f && kotlin.math.abs(stMatrix[5]) < 0.01f
+        val stAlreadyRotated = abs(stMatrix[0]) < 0.01f && abs(stMatrix[5]) < 0.01f
         val effectiveOrientation = if (stAlreadyRotated) 0 else sensorOrientation
         GLES20.glUniform1i(GLES20.glGetUniformLocation(directProgram, "uOrientation"), effectiveOrientation)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(directProgram, "uMirrorX"), if (mirrorX) 1 else 0)
@@ -503,6 +515,7 @@ class GlPipeline(
             blurDownFbo.release()
             blurTempFbo.release()
             blurOutFbo.release()
+            photoFbo.release()
             try {
                 cameraInputSurface?.release()
             } catch (_: Throwable) {
@@ -614,26 +627,17 @@ class GlPipeline(
 
         private const val CINEMATIC_GLSL = """
             vec3 applyCinematic(vec3 col, vec2 uv, float timeSec) {
-                // Slight S-curve contrast boost
                 col = clamp(col, 0.0, 1.0);
                 col = mix(col, col * col * (3.0 - 2.0 * col), 0.35);
-
-                // Teal/Orange grade: push shadows toward teal, highlights toward warm orange
                 float luma = dot(col, vec3(0.299, 0.587, 0.114));
                 vec3 tealShadow = vec3(-0.04, 0.03, 0.07);
                 vec3 orangeHighlight = vec3(0.07, 0.02, -0.05);
                 col += mix(tealShadow, orangeHighlight, smoothstep(0.15, 0.85, luma));
-
-                // Soft vignette
                 vec2 centered = uv - 0.5;
                 float vig = 1.0 - dot(centered, centered) * 0.65;
                 col *= clamp(vig, 0.55, 1.0);
-
-                // Subtle film grain
                 float noise = fract(sin(dot(uv + fract(timeSec), vec2(12.9898, 78.233))) * 43758.5453);
                 col += (noise - 0.5) * 0.03;
-
-                // Optional 2.39:1 letterbox bars (top/bottom 9% in portrait frame for cinematic look)
                 if (uv.y < 0.07 || uv.y > 0.93) {
                     col *= 0.0;
                 }
@@ -710,7 +714,6 @@ class GlPipeline(
                 if (uMirrorX == 1) uv.x = 1.0 - uv.x;
                 vec3 sharp = texture2D(uSharpTex, uv).rgb;
                 vec3 blurred = texture2D(uBlurTex, uv).rgb;
-                // Mask bitmap is top-down upright, so invert Y when sampling in GL UV space
                 float maskVal = texture2D(uMaskTex, vec2(uv.x, 1.0 - uv.y)).r;
                 float alpha = smoothstep(0.32, 0.72, maskVal);
                 vec3 col = mix(blurred, sharp, alpha);

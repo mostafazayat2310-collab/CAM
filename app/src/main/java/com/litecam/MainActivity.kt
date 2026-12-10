@@ -43,8 +43,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
     private lateinit var portraitBtn: Button
     private lateinit var blurBtn: Button
     private lateinit var cinematicBtn: Button
+    private lateinit var micBtn: Button
 
     private lateinit var flipBtn: Button
+    private lateinit var photoBtn: Button
     private lateinit var recordBtn: Button
     private lateinit var scanBtn: Button
 
@@ -75,7 +77,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
             )
         )
 
-        // Top bar: format, quality, timer
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -98,10 +99,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
             visibility = View.INVISIBLE
         }
 
-        val spacer = View(this)
         topBar.addView(formatBtn, wrapMarginRight(dp(8)))
         topBar.addView(qualityBtn, wrapMarginRight(dp(8)))
-        topBar.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
+        topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         topBar.addView(timerText)
 
         root.addView(
@@ -113,11 +113,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
             )
         )
 
-        // Bottom container: FX row + Main controls row
         val bottomContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(12), dp(10), dp(12), dp(24))
+            setPadding(dp(10), dp(10), dp(10), dp(24))
             setBackgroundColor(0x77000000)
         }
 
@@ -135,9 +134,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
         cinematicBtn = makePillButton("Cinema: OFF").apply {
             setOnClickListener { LiteCamEngine.toggleCinematic() }
         }
-        fxRow.addView(portraitBtn, wrapMarginRight(dp(8)))
-        fxRow.addView(blurBtn, wrapMarginRight(dp(8)))
-        fxRow.addView(cinematicBtn)
+        micBtn = makePillButton("Mic: Pro").apply {
+            setOnClickListener { LiteCamEngine.toggleProMic() }
+        }
+        fxRow.addView(portraitBtn, wrapMarginRight(dp(6)))
+        fxRow.addView(blurBtn, wrapMarginRight(dp(6)))
+        fxRow.addView(cinematicBtn, wrapMarginRight(dp(6)))
+        fxRow.addView(micBtn)
         bottomContainer.addView(fxRow)
 
         val mainRow = LinearLayout(this).apply {
@@ -146,6 +149,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
         }
         flipBtn = makeActionButton("Flip", 0xFF333333.toInt()).apply {
             setOnClickListener { LiteCamEngine.flipCamera() }
+        }
+        photoBtn = makeActionButton("Photo", 0xFF455A64.toInt()).apply {
+            setOnClickListener {
+                if (hasCameraPermission()) {
+                    LiteCamEngine.takePhoto()
+                } else {
+                    requestRequiredPermissions()
+                }
+            }
         }
         recordBtn = makeActionButton("REC", 0xFFD32F2F.toInt()).apply {
             setOnClickListener {
@@ -164,9 +176,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
             setOnClickListener { startDocumentScan() }
         }
 
-        mainRow.addView(flipBtn, LinearLayout.LayoutParams(dp(88), dp(48)).apply { marginEnd = dp(16) })
-        mainRow.addView(recordBtn, LinearLayout.LayoutParams(dp(110), dp(54)).apply { marginEnd = dp(16) })
-        mainRow.addView(scanBtn, LinearLayout.LayoutParams(dp(88), dp(48)))
+        mainRow.addView(flipBtn, LinearLayout.LayoutParams(dp(72), dp(48)).apply { marginEnd = dp(10) })
+        mainRow.addView(photoBtn, LinearLayout.LayoutParams(dp(76), dp(48)).apply { marginEnd = dp(10) })
+        mainRow.addView(recordBtn, LinearLayout.LayoutParams(dp(92), dp(54)).apply { marginEnd = dp(10) })
+        mainRow.addView(scanBtn, LinearLayout.LayoutParams(dp(72), dp(48)))
         bottomContainer.addView(mainRow)
 
         root.addView(
@@ -186,10 +199,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
             text = label
             isAllCaps = false
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
             minHeight = dp(34)
             minimumHeight = dp(34)
+            minWidth = 0
+            minimumWidth = 0
             background = GradientDrawable().apply {
                 setColor(0x99222222.toInt())
                 cornerRadius = dp(16).toFloat()
@@ -203,7 +218,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
             text = label
             isAllCaps = false
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable().apply {
                 setColor(bgColor)
@@ -352,8 +367,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
         }
     }
 
+    private fun hasCameraPermission(): Boolean {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun hasCameraAndAudioPermissions(): Boolean {
-        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
+        return hasCameraPermission() &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
 
@@ -364,7 +383,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_CODE_PERMS) {
-            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            if (hasCameraPermission()) {
                 LiteCamEngine.openCameraIfNeeded()
             } else {
                 onToast("Camera permission is required")
@@ -376,7 +395,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
         super.onStart()
         LiteCamEngine.setListener(this)
         updateUiState()
-        if (hasCameraAndAudioPermissions()) {
+        if (hasCameraPermission()) {
             LiteCamEngine.openCameraIfNeeded()
         }
     }
@@ -395,7 +414,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
     override fun surfaceCreated(holder: SurfaceHolder) {
         val frame = holder.surfaceFrame
         LiteCamEngine.attachPreviewSurface(holder.surface, frame.width(), frame.height())
-        if (hasCameraAndAudioPermissions()) {
+        if (hasCameraPermission()) {
             LiteCamEngine.openCameraIfNeeded()
         }
     }
@@ -438,6 +457,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
         blurBtn.text = "Blur: ${LiteCamEngine.blurLevel.label}"
         blurBtn.visibility = if (portraitOn) View.VISIBLE else View.GONE
         cinematicBtn.text = if (LiteCamEngine.cinematicEnabled) "Cinema: ON" else "Cinema: OFF"
+        micBtn.text = if (LiteCamEngine.proMicEnabled) "Mic: Pro" else "Mic: Raw"
 
         recordBtn.text = if (rec) "STOP" else "REC"
         timerText.visibility = if (rec) View.VISIBLE else View.INVISIBLE

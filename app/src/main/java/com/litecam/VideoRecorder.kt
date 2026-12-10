@@ -10,6 +10,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -30,6 +32,8 @@ class VideoRecorder(
     private var videoCodec: MediaCodec? = null
     private var audioCodec: MediaCodec? = null
     private var audioRecord: AudioRecord? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
     var inputSurface: Surface? = null
         private set
 
@@ -38,6 +42,11 @@ class VideoRecorder(
     private val muxerLock = Object()
     @Volatile
     private var muxerStarted = false
+
+    @Volatile
+    var proMicEnabled: Boolean = true
+
+    private val audioProcessor = AudioProcessor(48_000)
 
     private val isRecording = AtomicBoolean(false)
     private var videoDrainThread: Thread? = null
@@ -52,8 +61,10 @@ class VideoRecorder(
         width: Int,
         height: Int,
         formatOption: VideoFormatOption,
-        recordingBaseTimeNs: Long
+        recordingBaseTimeNs: Long,
+        proMic: Boolean
     ) {
+        proMicEnabled = proMic
         baseTimeNs = recordingBaseTimeNs
         lastVideoPtsUs = -1L
         lastAudioPtsUs = -1L
@@ -134,6 +145,24 @@ class VideoRecorder(
                 recorder.release()
                 throw IllegalStateException("AudioRecord failed to initialize")
             }
+
+            // Attach hardware noise suppressor & echo canceler if supported
+            if (proMicEnabled) {
+                try {
+                    if (NoiseSuppressor.isAvailable()) {
+                        noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply {
+                            enabled = true
+                        }
+                    }
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
+                            enabled = true
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
             recorder.startRecording()
             audioRecord = recorder
 
@@ -157,10 +186,7 @@ class VideoRecorder(
                 break
             }
             if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                if (!isRecording.get()) {
-                    // Keep draining until EOS when stopping
-                    continue
-                }
+                if (!isRecording.get()) continue
             } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 synchronized(muxerLock) {
                     if (videoTrackIndex == -1) {
@@ -204,6 +230,9 @@ class VideoRecorder(
             if (isRecording.get()) {
                 val read = recorder.read(pcmBuffer, 0, pcmBuffer.size)
                 if (read > 0) {
+                    if (proMicEnabled) {
+                        audioProcessor.processPcm16(pcmBuffer, read)
+                    }
                     val inIndex = try {
                         codec.dequeueInputBuffer(10_000L)
                     } catch (_: Throwable) {
@@ -298,6 +327,8 @@ class VideoRecorder(
         videoDrainThread = null
         audioThread = null
 
+        releaseAudioEffects()
+
         try {
             audioRecord?.stop()
         } catch (_: Throwable) {
@@ -369,8 +400,22 @@ class VideoRecorder(
         return uri
     }
 
+    private fun releaseAudioEffects() {
+        try {
+            noiseSuppressor?.release()
+        } catch (_: Throwable) {
+        }
+        noiseSuppressor = null
+        try {
+            echoCanceler?.release()
+        } catch (_: Throwable) {
+        }
+        echoCanceler = null
+    }
+
     private fun cleanupOnFailure() {
         isRecording.set(false)
+        releaseAudioEffects()
         try {
             audioRecord?.release()
         } catch (_: Throwable) {
