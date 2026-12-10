@@ -70,6 +70,10 @@ object LiteCamEngine {
         private set
 
     @Volatile
+    var reverbEnabled = false
+        private set
+
+    @Volatile
     private var currentPortraitW = 1080
     @Volatile
     private var currentPortraitH = 1920
@@ -219,6 +223,12 @@ object LiteCamEngine {
         notifyStateChanged()
     }
 
+    fun toggleReverb() {
+        reverbEnabled = !reverbEnabled
+        videoRecorder?.reverbEnabled = reverbEnabled
+        notifyStateChanged()
+    }
+
     fun takePhoto() {
         val gl = glPipeline ?: return
         val app = appContext ?: return
@@ -301,7 +311,7 @@ object LiteCamEngine {
         val recorder = VideoRecorder(app)
 
         try {
-            recorder.start(encW, encH, selectedFormat, baseTimeNs, proMicEnabled)
+            recorder.start(encW, encH, selectedFormat, baseTimeNs, proMicEnabled, reverbEnabled)
             val inputSurface = recorder.inputSurface
                 ?: throw IllegalStateException("Encoder input surface is null")
             gl.attachEncoderSurface(inputSurface, encW, encH, baseTimeNs)

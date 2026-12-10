@@ -22,6 +22,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -44,6 +45,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
     private lateinit var blurBtn: Button
     private lateinit var cinematicBtn: Button
     private lateinit var micBtn: Button
+    private lateinit var reverbBtn: Button
 
     private lateinit var flipBtn: Button
     private lateinit var photoBtn: Button
@@ -137,11 +139,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
         micBtn = makePillButton("Mic: Pro").apply {
             setOnClickListener { LiteCamEngine.toggleProMic() }
         }
-        fxRow.addView(portraitBtn, wrapMarginRight(dp(6)))
-        fxRow.addView(blurBtn, wrapMarginRight(dp(6)))
-        fxRow.addView(cinematicBtn, wrapMarginRight(dp(6)))
-        fxRow.addView(micBtn)
-        bottomContainer.addView(fxRow)
+        reverbBtn = makePillButton("Reverb: OFF").apply {
+            setOnClickListener { LiteCamEngine.toggleReverb() }
+        }
+        fxRow.addView(portraitBtn, wrapMarginRight(dp(5)))
+        fxRow.addView(blurBtn, wrapMarginRight(dp(5)))
+        fxRow.addView(cinematicBtn, wrapMarginRight(dp(5)))
+        fxRow.addView(micBtn, wrapMarginRight(dp(5)))
+        fxRow.addView(reverbBtn)
+        val fxScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(fxRow)
+        }
+        bottomContainer.addView(fxScroll)
 
         val mainRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -458,6 +468,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, LiteCamEngine.Listener 
         blurBtn.visibility = if (portraitOn) View.VISIBLE else View.GONE
         cinematicBtn.text = if (LiteCamEngine.cinematicEnabled) "Cinema: ON" else "Cinema: OFF"
         micBtn.text = if (LiteCamEngine.proMicEnabled) "Mic: Pro" else "Mic: Raw"
+        reverbBtn.text = if (LiteCamEngine.reverbEnabled) "Reverb: ON" else "Reverb: OFF"
 
         recordBtn.text = if (rec) "STOP" else "REC"
         timerText.visibility = if (rec) View.VISIBLE else View.INVISIBLE

@@ -45,6 +45,8 @@ class VideoRecorder(
 
     @Volatile
     var proMicEnabled: Boolean = true
+    @Volatile
+    var reverbEnabled: Boolean = false
 
     private val audioProcessor = AudioProcessor(48_000)
 
@@ -62,9 +64,11 @@ class VideoRecorder(
         height: Int,
         formatOption: VideoFormatOption,
         recordingBaseTimeNs: Long,
-        proMic: Boolean
+        proMic: Boolean,
+        reverb: Boolean
     ) {
         proMicEnabled = proMic
+        reverbEnabled = reverb
         baseTimeNs = recordingBaseTimeNs
         lastVideoPtsUs = -1L
         lastAudioPtsUs = -1L
@@ -230,9 +234,7 @@ class VideoRecorder(
             if (isRecording.get()) {
                 val read = recorder.read(pcmBuffer, 0, pcmBuffer.size)
                 if (read > 0) {
-                    if (proMicEnabled) {
-                        audioProcessor.processPcm16(pcmBuffer, read)
-                    }
+                    audioProcessor.processPcm16(pcmBuffer, read, proMicEnabled, reverbEnabled)
                     val inIndex = try {
                         codec.dequeueInputBuffer(10_000L)
                     } catch (_: Throwable) {
