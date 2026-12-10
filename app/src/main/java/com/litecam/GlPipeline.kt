@@ -419,7 +419,9 @@ class GlPipeline(
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(directProgram, "uOesTex"), 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(directProgram, "uStMatrix"), 1, false, stMatrix, 0)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(directProgram, "uOrientation"), sensorOrientation)
+        val stAlreadyRotated = kotlin.math.abs(stMatrix[0]) < 0.01f && kotlin.math.abs(stMatrix[5]) < 0.01f
+        val effectiveOrientation = if (stAlreadyRotated) 0 else sensorOrientation
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(directProgram, "uOrientation"), effectiveOrientation)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(directProgram, "uMirrorX"), if (mirrorX) 1 else 0)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(directProgram, "uFlipY"), if (flipY) 1 else 0)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(directProgram, "uCinematic"), if (applyCinematic) 1 else 0)
