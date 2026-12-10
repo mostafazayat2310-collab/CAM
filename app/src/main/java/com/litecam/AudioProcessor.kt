@@ -187,8 +187,8 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
         if (!proMicEnabled && !reverbEnabled) return
 
         val sampleCount = lengthBytes / 2
-        val feedback = 0.84
-        val damp1 = 0.32
+        val feedback = 0.875
+        val damp1 = 0.28
         val damp2 = 1.0 - damp1
         val erLen = erBuf.size
 
@@ -277,8 +277,8 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
                 val preDelayed = erBuf[(erIdx - preDelayTap + erLen) % erLen]
                 if (++erIdx >= erLen) erIdx = 0
 
-                val earlyReflections = (er1 * 0.40 - er2 * 0.30 + er3 * 0.22 - er4 * 0.16) * 0.22
-                val verbIn = preDelayed * 0.11
+                val earlyReflections = (er1 * 0.40 - er2 * 0.30 + er3 * 0.22 - er4 * 0.16) * 0.34
+                val verbIn = preDelayed * 0.16
                 var lateTail = 0.0
                 for (c in combs) {
                     lateTail += c.process(verbIn, feedback, damp1, damp2)
@@ -286,8 +286,8 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
                 for (ap in allpasses) {
                     lateTail = ap.process(lateTail)
                 }
-                val wet = reverbLpf.process(reverbHpf.process(earlyReflections + lateTail * 0.68))
-                x = x * 0.88 + wet
+                val wet = reverbLpf.process(reverbHpf.process(earlyReflections + lateTail * 0.92))
+                x = x * 0.84 + wet
             }
 
             // 8) Gentle final safety limiter
