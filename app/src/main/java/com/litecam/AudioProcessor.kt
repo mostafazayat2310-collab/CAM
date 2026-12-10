@@ -15,7 +15,7 @@ import kotlin.math.tanh
  * 2) Adaptive Noise Gate / Downward Expander (attenuates steady traffic/background noise)
  * 3) Dynamic De-Esser (tames harsh S / س sibilance before EQ & Reverb)
  * 4) Open Studio Voice EQ (180 Hz warmth, 320 Hz boxiness cut, 3.8 kHz presence, 6.5 kHz air)
- * 5) Optional SoX-style Nasheed/Vocal Reverb (22 ms pre-delay, 8 damped combs + 4 allpasses, 220Hz-5.2kHz wet band)
+ * 5) Optional SoX-style Nasheed/Vocal Reverb (22 ms pre-delay, 8 damped combs + 4 allpasses, 220Hz-6.5kHz wet band)
  * 6) Broadcast Compressor + Soft Limiter
  */
 class AudioProcessor(private val sampleRate: Int = 48_000) {
@@ -135,9 +135,9 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
     private val eqPresence = Biquad().apply { setPeakingEq(sampleRate.toDouble(), 3800.0, 0.85, 4.0) }
     private val eqAir = Biquad().apply { setHighShelf(sampleRate.toDouble(), 6500.0, 4.5) }
 
-    // Wet reverb filters (clean & warm, no mud or S-hiss)
+    // Wet reverb filters (clean & airy, no mud or S-hiss)
     private val reverbHpf = Biquad().apply { setHighPass(sampleRate.toDouble(), 220.0, 0.707) }
-    private val reverbLpf = Biquad().apply { setLowPass(sampleRate.toDouble(), 5200.0, 0.707) }
+    private val reverbLpf = Biquad().apply { setLowPass(sampleRate.toDouble(), 6500.0, 0.707) }
 
     // 22 ms pre-delay at 48 kHz
     private val preDelayBuf = DoubleArray((0.022 * sampleRate).toInt())
@@ -180,8 +180,8 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
         if (!proMicEnabled && !reverbEnabled) return
 
         val sampleCount = lengthBytes / 2
-        val feedback = 0.74
-        val damp1 = 0.45
+        val feedback = 0.79
+        val damp1 = 0.38
         val damp2 = 1.0 - damp1
 
         for (i in 0 until sampleCount) {
@@ -250,7 +250,7 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
                 preDelayBuf[preDelayIdx] = x
                 if (++preDelayIdx >= preDelayBuf.size) preDelayIdx = 0
 
-                val verbIn = preDelayed * 0.028
+                val verbIn = preDelayed * 0.095
                 var verbOut = 0.0
                 for (c in combs) {
                     verbOut += c.process(verbIn, feedback, damp1, damp2)
@@ -259,8 +259,8 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
                     verbOut = ap.process(verbOut)
                 }
                 verbOut = reverbLpf.process(reverbHpf.process(verbOut))
-                // Clean lush mix: dry voice remains crisp + 26% warm studio hall
-                x = x * 0.94 + verbOut * 0.26
+                // Clear, lush ~25% studio Nasheed hall mix
+                x = x * 0.88 + verbOut * 0.52
             }
 
             // 7) Broadcast compressor + soft limiter
