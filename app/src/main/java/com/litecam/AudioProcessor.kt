@@ -12,11 +12,11 @@ import kotlin.math.tanh
 /**
  * Real-time 48 kHz mono PCM voice processor:
  * 1) 85 Hz High-Pass Filter (cuts car engine rumble, wind, handling noise)
- * 2) Adaptive Noise Gate / Downward Expander (attenuates steady traffic/background noise)
+ * 2) Adaptive Noise Gate / Downward Expander
  * 3) Dynamic De-Esser (tames harsh S / س sibilance)
- * 4) Open Studio Voice EQ (180 Hz warmth, 320 Hz boxiness cut, 3.8 kHz presence, 6.5 kHz air)
- * 5) Broadcast Compressor on dry vocal (BEFORE reverb so tail never pumps)
- * 6) Optional SoX-style Nasheed/Quran Hall Reverb (early reflections + 8 damped combs + 4 true unitary allpasses)
+ * 4) Open Studio Voice EQ
+ * 5) Dry Vocal Compressor (before reverb)
+ * 6) Dattorro Figure-8 Church/Hall Reverb (silky, lush, zero metallic ringing)
  * 7) Gentle safety soft-limiter
  */
 class AudioProcessor(private val sampleRate: Int = 48_000) {
@@ -102,31 +102,43 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
         }
     }
 
-    private class CombFilter(size: Int) {
+    private class DelayLine(size: Int) {
         private val buf = DoubleArray(size)
         private var idx = 0
-        private var filterStore = 0.0
 
-        fun process(input: Double, feedback: Double, damp1: Double, damp2: Double): Double {
-            val output = buf[idx]
-            filterStore = output * damp2 + filterStore * damp1
-            buf[idx] = input + filterStore * feedback
+        fun pushAndReadEnd(input: Double): Double {
+            val out = buf[idx]
+            buf[idx] = input
             if (++idx >= buf.size) idx = 0
-            return output
+            return out
+        }
+
+        fun push(input: Double) {
+            buf[idx] = input
+            if (++idx >= buf.size) idx = 0
+        }
+
+        fun tap(delaySamples: Int): Double {
+            val p = (idx - delaySamples + buf.size) % buf.size
+            return buf[p]
         }
     }
 
-    // True unitary Schroeder Allpass (0 dB flat frequency response, zero metallic peaks)
-    private class AllpassFilter(size: Int) {
+    private class Allpass(size: Int, private val g: Double) {
         private val buf = DoubleArray(size)
         private var idx = 0
 
         fun process(input: Double): Double {
             val delayed = buf[idx]
-            val w = input + 0.5 * delayed
+            val w = input + g * delayed
             buf[idx] = w
             if (++idx >= buf.size) idx = 0
-            return delayed - 0.5 * w
+            return delayed - g * w
+        }
+
+        fun tap(delaySamples: Int): Double {
+            val p = (idx - delaySamples + buf.size) % buf.size
+            return buf[p]
         }
     }
 
@@ -137,27 +149,32 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
     private val eqPresence = Biquad().apply { setPeakingEq(sampleRate.toDouble(), 3800.0, 0.85, 4.0) }
     private val eqAir = Biquad().apply { setHighShelf(sampleRate.toDouble(), 6500.0, 4.5) }
 
-    // Lush hall reverb filters (200 Hz - 5.4 kHz: rich body, zero mud or harsh S)
-    private val reverbHpf = Biquad().apply { setHighPass(sampleRate.toDouble(), 200.0, 0.707) }
-    private val reverbLpf = Biquad().apply { setLowPass(sampleRate.toDouble(), 5400.0, 0.707) }
+    // Dattorro Hall Reverb (48 kHz prime-scaled)
+    private val reverbPreDelay = DelayLine((0.025 * sampleRate).toInt())
+    private var bwFilter = 0.0
+    private val inDiff1 = Allpass(229, 0.75)
+    private val inDiff2 = Allpass(173, 0.75)
+    private val inDiff3 = Allpass(611, 0.625)
+    private val inDiff4 = Allpass(447, 0.625)
 
-    // 50 ms delay line for pre-delay (24 ms) + early reflections
-    private val erBuf = DoubleArray((0.050 * sampleRate).toInt())
-    private var erIdx = 0
-    private val tap1 = (0.011 * sampleRate).toInt()
-    private val tap2 = (0.019 * sampleRate).toInt()
-    private val tap3 = (0.029 * sampleRate).toInt()
-    private val tap4 = (0.041 * sampleRate).toInt()
-    private val preDelayTap = (0.024 * sampleRate).toInt()
+    // Tank A & Tank B
+    private val tankA_ap1 = Allpass(1087, -0.70)
+    private val tankA_del1 = DelayLine(7177)
+    private var tankA_damp = 0.0
+    private val tankA_ap2 = Allpass(2903, 0.50)
+    private val tankA_del2 = DelayLine(6007)
 
-    // 8 mutually-prime damped combs + 4 true unitary allpasses (48 kHz)
-    private val combs = arrayOf(
-        CombFilter(1217), CombFilter(1291), CombFilter(1399), CombFilter(1481),
-        CombFilter(1553), CombFilter(1627), CombFilter(1699), CombFilter(1777)
-    )
-    private val allpasses = arrayOf(
-        AllpassFilter(607), AllpassFilter(479), AllpassFilter(373), AllpassFilter(251)
-    )
+    private val tankB_ap1 = Allpass(1469, -0.70)
+    private val tankB_del1 = DelayLine(6793)
+    private var tankB_damp = 0.0
+    private val tankB_ap2 = Allpass(4283, 0.50)
+    private val tankB_del2 = DelayLine(5101)
+
+    private var tankA_out = 0.0
+    private var tankB_out = 0.0
+
+    private val reverbHpf = Biquad().apply { setHighPass(sampleRate.toDouble(), 180.0, 0.707) }
+    private val reverbLpf = Biquad().apply { setLowPass(sampleRate.toDouble(), 6200.0, 0.707) }
 
     // Adaptive noise floor & gate state
     private var env = 0.0
@@ -187,10 +204,9 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
         if (!proMicEnabled && !reverbEnabled) return
 
         val sampleCount = lengthBytes / 2
-        val feedback = 0.875
-        val damp1 = 0.28
-        val damp2 = 1.0 - damp1
-        val erLen = erBuf.size
+        val decay = 0.70      // Lush church/hall decay (~2.3s)
+        val damping = 0.35    // Warm high-frequency absorption
+        val bw = 0.85         // Smooth input bandwidth
 
         for (i in 0 until sampleCount) {
             val lo = pcm[i * 2].toInt() and 0xFF
@@ -199,10 +215,8 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
             var x = rawShort / 32768.0
 
             if (proMicEnabled) {
-                // 1) High-pass filter (remove rumble/car/wind)
                 x = hpf.process(x)
 
-                // 2) Envelope follower + adaptive noise floor
                 val ax = abs(x)
                 env = if (ax > env) {
                     envAttackCoeff * env + (1.0 - envAttackCoeff) * ax
@@ -217,7 +231,6 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
                 }
                 val floorClamped = noiseFloor.coerceIn(0.0015, 0.04)
 
-                // 3) Smooth downward expander / noise gate
                 val threshold = floorClamped * 2.2
                 val targetGate = if (env >= threshold) {
                     1.0
@@ -232,7 +245,6 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
                 }
                 x *= gateGain
 
-                // 4) Dynamic De-Esser (tames harsh S / س)
                 val sib = deEssBand.process(x)
                 val aSib = abs(sib)
                 sibEnv = if (aSib > sibEnv) {
@@ -245,13 +257,11 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
                     x -= sib * reduction
                 }
 
-                // 5) Open & airy Pro-mic voice EQ
                 x = eqWarmth.process(x)
                 x = eqMudCut.process(x)
                 x = eqPresence.process(x)
                 x = eqAir.process(x)
 
-                // 6) Dry vocal compressor BEFORE reverb
                 val postAx = abs(x)
                 compEnv = if (postAx > compEnv) {
                     compAttackCoeff * compEnv + (1.0 - compAttackCoeff) * postAx
@@ -267,30 +277,46 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
                 x *= compGain * 1.38
             }
 
-            // 7) Optional SoX-style Nasheed / Quran Hall Reverb (after dry vocal leveling)
             if (reverbEnabled) {
-                erBuf[erIdx] = x
-                val er1 = erBuf[(erIdx - tap1 + erLen) % erLen]
-                val er2 = erBuf[(erIdx - tap2 + erLen) % erLen]
-                val er3 = erBuf[(erIdx - tap3 + erLen) % erLen]
-                val er4 = erBuf[(erIdx - tap4 + erLen) % erLen]
-                val preDelayed = erBuf[(erIdx - preDelayTap + erLen) % erLen]
-                if (++erIdx >= erLen) erIdx = 0
+                val pre = reverbPreDelay.pushAndReadEnd(x)
+                bwFilter = bwFilter + bw * (pre - bwFilter)
+                val diffused = inDiff4.process(inDiff3.process(inDiff2.process(inDiff1.process(bwFilter))))
 
-                val earlyReflections = (er1 * 0.40 - er2 * 0.30 + er3 * 0.22 - er4 * 0.16) * 0.34
-                val verbIn = preDelayed * 0.16
-                var lateTail = 0.0
-                for (c in combs) {
-                    lateTail += c.process(verbIn, feedback, damp1, damp2)
-                }
-                for (ap in allpasses) {
-                    lateTail = ap.process(lateTail)
-                }
-                val wet = reverbLpf.process(reverbHpf.process(earlyReflections + lateTail * 0.92))
-                x = x * 0.84 + wet
+                // Tank A (cross-fed from Tank B)
+                var a = diffused + decay * tankB_out
+                a = tankA_ap1.process(a)
+                tankA_del1.push(a)
+                val aDel1 = tankA_del1.tap(7177)
+                tankA_damp = tankA_damp + damping * (aDel1 - tankA_damp)
+                a = tankA_ap2.process(tankA_damp * decay)
+                tankA_del2.push(a)
+                tankA_out = tankA_del2.tap(6007)
+
+                // Tank B (cross-fed from Tank A)
+                var b = diffused + decay * tankA_out
+                b = tankB_ap1.process(b)
+                tankB_del1.push(b)
+                val bDel1 = tankB_del1.tap(6793)
+                tankB_damp = tankB_damp + damping * (bDel1 - tankB_damp)
+                b = tankB_ap2.process(tankB_damp * decay)
+                tankB_del2.push(b)
+                tankB_out = tankB_del2.tap(5101)
+
+                // Multi-tap lush hall output
+                val rawWet = (
+                    tankB_del1.tap(430) +
+                    tankB_del1.tap(4800) -
+                    tankB_ap2.tap(3100) +
+                    tankB_del2.tap(3220) -
+                    tankA_del1.tap(3210) -
+                    tankA_ap2.tap(300) -
+                    tankA_del2.tap(1720)
+                ) * 0.24
+
+                val wet = reverbLpf.process(reverbHpf.process(rawWet))
+                x = x * 0.85 + wet * 0.42
             }
 
-            // 8) Gentle final safety limiter
             val out = tanh(x) * 0.94
             val outInt = (out * 32767.0).toInt().coerceIn(-32768, 32767)
             pcm[i * 2] = (outInt and 0xFF).toByte()
