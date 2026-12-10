@@ -16,7 +16,7 @@ import kotlin.math.tanh
  * 3) Dynamic De-Esser (tames harsh S / س sibilance)
  * 4) Open Studio Voice EQ (180 Hz warmth, 320 Hz boxiness cut, 3.8 kHz presence, 6.5 kHz air)
  * 5) Broadcast Compressor on dry vocal (BEFORE reverb so tail never pumps)
- * 6) Optional SoX-style Nasheed/Vocal Hall Reverb (early reflections + 8 damped combs + 4 true unitary allpasses)
+ * 6) Optional SoX-style Nasheed/Quran Hall Reverb (early reflections + 8 damped combs + 4 true unitary allpasses)
  * 7) Gentle safety soft-limiter
  */
 class AudioProcessor(private val sampleRate: Int = 48_000) {
@@ -137,18 +137,18 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
     private val eqPresence = Biquad().apply { setPeakingEq(sampleRate.toDouble(), 3800.0, 0.85, 4.0) }
     private val eqAir = Biquad().apply { setHighShelf(sampleRate.toDouble(), 6500.0, 4.5) }
 
-    // Warm velvety reverb filters (260 Hz - 3.8 kHz removes mud and metallic/S hiss)
-    private val reverbHpf = Biquad().apply { setHighPass(sampleRate.toDouble(), 260.0, 0.707) }
-    private val reverbLpf = Biquad().apply { setLowPass(sampleRate.toDouble(), 3800.0, 0.707) }
+    // Lush hall reverb filters (200 Hz - 5.4 kHz: rich body, zero mud or harsh S)
+    private val reverbHpf = Biquad().apply { setHighPass(sampleRate.toDouble(), 200.0, 0.707) }
+    private val reverbLpf = Biquad().apply { setLowPass(sampleRate.toDouble(), 5400.0, 0.707) }
 
-    // 50 ms delay line for pre-delay (22 ms) + early reflections
+    // 50 ms delay line for pre-delay (24 ms) + early reflections
     private val erBuf = DoubleArray((0.050 * sampleRate).toInt())
     private var erIdx = 0
     private val tap1 = (0.011 * sampleRate).toInt()
     private val tap2 = (0.019 * sampleRate).toInt()
     private val tap3 = (0.029 * sampleRate).toInt()
     private val tap4 = (0.041 * sampleRate).toInt()
-    private val preDelayTap = (0.022 * sampleRate).toInt()
+    private val preDelayTap = (0.024 * sampleRate).toInt()
 
     // 8 mutually-prime damped combs + 4 true unitary allpasses (48 kHz)
     private val combs = arrayOf(
@@ -187,8 +187,8 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
         if (!proMicEnabled && !reverbEnabled) return
 
         val sampleCount = lengthBytes / 2
-        val feedback = 0.72
-        val damp1 = 0.55
+        val feedback = 0.84
+        val damp1 = 0.32
         val damp2 = 1.0 - damp1
         val erLen = erBuf.size
 
@@ -267,7 +267,7 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
                 x *= compGain * 1.38
             }
 
-            // 7) Optional SoX-style Nasheed / Vocal Hall Reverb (after dry vocal leveling)
+            // 7) Optional SoX-style Nasheed / Quran Hall Reverb (after dry vocal leveling)
             if (reverbEnabled) {
                 erBuf[erIdx] = x
                 val er1 = erBuf[(erIdx - tap1 + erLen) % erLen]
@@ -277,8 +277,8 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
                 val preDelayed = erBuf[(erIdx - preDelayTap + erLen) % erLen]
                 if (++erIdx >= erLen) erIdx = 0
 
-                val earlyReflections = (er1 * 0.40 - er2 * 0.30 + er3 * 0.22 - er4 * 0.16) * 0.14
-                val verbIn = preDelayed * 0.075
+                val earlyReflections = (er1 * 0.40 - er2 * 0.30 + er3 * 0.22 - er4 * 0.16) * 0.22
+                val verbIn = preDelayed * 0.11
                 var lateTail = 0.0
                 for (c in combs) {
                     lateTail += c.process(verbIn, feedback, damp1, damp2)
@@ -286,8 +286,8 @@ class AudioProcessor(private val sampleRate: Int = 48_000) {
                 for (ap in allpasses) {
                     lateTail = ap.process(lateTail)
                 }
-                val wet = reverbLpf.process(reverbHpf.process(earlyReflections + lateTail * 0.42))
-                x = x * 0.94 + wet
+                val wet = reverbLpf.process(reverbHpf.process(earlyReflections + lateTail * 0.68))
+                x = x * 0.88 + wet
             }
 
             // 8) Gentle final safety limiter
